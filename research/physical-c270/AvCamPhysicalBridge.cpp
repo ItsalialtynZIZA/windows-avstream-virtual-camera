@@ -396,6 +396,13 @@ int wmain(int argc, wchar_t** argv) {
     unsigned long long frames = 0;
     unsigned long long mjpegFrames = 0;
     unsigned long long nv12Frames = 0;
+    unsigned long long directNv12Frames = 0;
+    unsigned long long gapsOver66Ms = 0;
+    unsigned long long gapsOver120Ms = 0;
+    unsigned long long slowWorkOver33Ms = 0;
+    ULONGLONG lastObsFrameTickMs = 0;
+    ULONGLONG maxObsFrameGapMs = 0;
+    ULONGLONG maxPublishWorkMs = 0;
     unsigned long long reconnects = 0;
     // A mapping may exist even when OBS Virtual Camera failed to start.
     // Only the first *fresh* frame proves the camera producer is live.
@@ -448,6 +455,17 @@ int wmain(int argc, wchar_t** argv) {
                         source.LastErrorCode());
                 break;
             }
+            // OBS frame timestamps are monotonic. Record gaps hidden by the
+            // cumulative frame counter (a 900-frame log alone misses stutters).
+            const ULONGLONG frameTickMs = timestamp / 10000ull;
+            if (lastObsFrameTickMs && frameTickMs >= lastObsFrameTickMs) {
+                const ULONGLONG gapMs = frameTickMs - lastObsFrameTickMs;
+                if (gapMs > maxObsFrameGapMs) maxObsFrameGapMs = gapMs;
+                if (gapMs > 66ull) ++gapsOver66Ms;
+                if (gapMs > 120ull) ++gapsOver120Ms;
+            }
+            lastObsFrameTickMs = frameTickMs;
+            const ULONGLONG workStartMs = GetTickCount64();
             // Format-independent publication: failure of JPEG encoding must
             // not block a healthy NV12 pin, and vice versa. Both frames
             // still derive from this exact OBS input and timestamp.
@@ -457,14 +475,26 @@ int wmain(int argc, wchar_t** argv) {
                     AVCAM_FRAME_STRIDE_BGRA32, jpeg) &&
                 Publish(mapping, jpeg, timestamp);
             bool nv12Published = false;
+            bool directNv12 = false;
             if (nv12Enabled) {
-                nv12Published = avcam::mfcolor::Convert(
+                // OBS publishes NV12 already. For native 1280x720 input,
+                // preserve the verified Y/UV planes instead of roundtripping
+                // NV12 -> BGRA -> NV12 (CPU cost and chroma precision loss).
+                // All other resolutions retain the existing conversion path.
+                directNv12 = source.TryCopyLastNativeNv12(
+                    nv12Pixels.data(), nv12Pixels.size());
+                nv12Published = (directNv12 ||
+                    avcam::mfcolor::Convert(
                         bgra.data(), bgra.size(),
-                        nv12Pixels.data(), nv12Pixels.size()) &&
+                        nv12Pixels.data(), nv12Pixels.size())) &&
                     PublishNv12(nv12Mapping, nv12Pixels, timestamp);
             }
             if (mjpegPublished) ++mjpegFrames;
             if (nv12Published) ++nv12Frames;
+            if (nv12Published && directNv12) ++directNv12Frames;
+            const ULONGLONG publishWorkMs = GetTickCount64() - workStartMs;
+            if (publishWorkMs > maxPublishWorkMs) maxPublishWorkMs = publishWorkMs;
+            if (publishWorkMs > 33ull) ++slowWorkOver33Ms;
             if (!mjpegPublished)
                 warnOccasionally("JPEG encoding or publication failed", ERROR_INVALID_DATA);
             if (nv12Enabled && !nv12Published)
@@ -477,9 +507,17 @@ int wmain(int argc, wchar_t** argv) {
             }
             ++frames;
             if ((frames % 900ull) == 0ull)
-                std::printf("FramesPublished=%llu; MjpegFrames=%llu; Nv12Frames=%llu; LastJpegBytes=%zu\n",
+                std::printf(
+                    "FramesPublished=%llu; MjpegFrames=%llu; Nv12Frames=%llu; "
+                    "LastJpegBytes=%zu; DirectNv12Frames=%llu; "
+                    "MaxObsFrameGapMs=%llu; GapsOver66Ms=%llu; "
+                    "GapsOver120Ms=%llu; MaxPublishWorkMs=%llu; "
+                    "SlowWorkOver33Ms=%llu\n",
                     frames, mjpegFrames, nv12Frames,
-                    mjpegPublished ? jpeg.size() : 0u);
+                    mjpegPublished ? jpeg.size() : 0u,
+                    directNv12Frames, maxObsFrameGapMs,
+                    gapsOver66Ms, gapsOver120Ms,
+                    maxPublishWorkMs, slowWorkOver33Ms);
         }
         source.Stop();
         // The camera MFT automatically rejects MJPEG after its timestamps
