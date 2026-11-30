@@ -1,0 +1,65 @@
+name: AvCam Bridge Stability - standalone Windows x64 build
+on:
+  push:
+    branches:
+      - feat/avcam-bridge-stability-20261130
+    paths:
+      - 'tools/bridge-stability/**'
+      - '.github/workflows/avcam-bridge-stability.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-bridge-only:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+      - name: Build only the standalone physical OBS Bridge
+        shell: pwsh
+        run: |
+          cmake -S tools/bridge-stability -B build/bridge-stability -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge configure failed' }
+          cmake --build build/bridge-stability --config Release --target AvCamPhysicalBridge --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge x64 build failed' }
+      - name: Run Bridge native shared-memory self-tests (no camera)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path build/bridge-stability/Release/AvCamPhysicalBridge.exe).Path
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge restart and NV12 transport self-test failed' }
+          & $exe --red-test
+          if ($LASTEXITCODE -ne 0) { throw 'Isolated red-frame JPEG transport test failed' }
+      - name: Validate installation script parses in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $path = (Resolve-Path tools/bridge-stability/Install-Bridge.ps1).Path
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            $path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) {
+            $errors | ForEach-Object { Write-Host $_ }
+            throw 'Bridge installer PowerShell 5.1 syntax error'
+          }
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $path -Action Status
+          if ($LASTEXITCODE -ne 0) { throw 'Read-only Bridge status failed' }
+      - name: Package optimized Bridge only (never modify camera driver)
+        shell: pwsh
+        run: |
+          $out = 'artifacts/AvCam-Bridge-Stability-Only-x64'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item build/bridge-stability/Release/AvCamPhysicalBridge.exe $out
+          Copy-Item tools/bridge-stability/Install-Bridge.ps1 $out
+          Copy-Item tools/bridge-stability/README-RU.txt $out
+          Get-ChildItem $out -File | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Path (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AvCam-Bridge-Stability-Only-x64
+          path: artifacts/AvCam-Bridge-Stability-Only-x64/
+          retention-days: 30
+          if-no-files-found: error
