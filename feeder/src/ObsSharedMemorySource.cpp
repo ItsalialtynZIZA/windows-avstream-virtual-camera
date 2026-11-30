@@ -1,4 +1,5 @@
 #include "ObsSharedMemorySource.h"
+#include "ObsNativeNv12FastPath.h"
 #include "VirtualCameraProtocol.h"
 #include <algorithm>
 #include <cstring>
@@ -110,6 +111,8 @@ void ObsSharedMemorySource::Stop() noexcept {
     mapping_ = nullptr;
     mappedBytes_ = 0;
     nv12_.clear();
+    lastFrameWidth_ = 0;
+    lastFrameHeight_ = 0;
     lastIndex_ = 0;
     haveLastIndex_ = false;
 }
@@ -159,6 +162,8 @@ bool ObsSharedMemorySource::ReadFrame(unsigned char* dst, std::size_t size,
             continue;
         }
         Nv12ToBgra(nv12_.data(), width, height, dst);
+        lastFrameWidth_ = width;
+        lastFrameHeight_ = height;
         lastIndex_ = index;
         haveLastIndex_ = true;
         timestamp = static_cast<std::uint64_t>(GetTickCount64()) * 10000ull;
@@ -167,4 +172,14 @@ bool ObsSharedMemorySource::ReadFrame(unsigned char* dst, std::size_t size,
     failureStage_ = L"OBS queue has no new frames";
     errorCode_ = static_cast<DWORD>(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
     return false;
+}
+
+// The OBS payload was already validated and copied before BGRA conversion.
+// Keep the native chroma plane untouched for AvCam's NV12 transport.
+bool ObsSharedMemorySource::TryCopyLastNativeNv12(
+    unsigned char* dst, std::size_t size) const noexcept {
+    if (!haveLastIndex_) return false;
+    return avcam::obs::CopyNativeNv12Frame(
+        nv12_.data(), nv12_.size(), lastFrameWidth_, lastFrameHeight_,
+        dst, size, AVCAM_FRAME_WIDTH, AVCAM_FRAME_HEIGHT);
 }
