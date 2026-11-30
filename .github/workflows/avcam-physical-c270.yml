@@ -5,6 +5,7 @@ on:
     branches:
       - dev/manual-vhci
       - feat/avcam-format-compat-v2
+      - feat/avcam-bridge-stability-20261130
     paths:
       - 'research/physical-c270/**'
       - '.github/workflows/avcam-physical-c270.yml'
@@ -69,6 +70,12 @@ jobs:
             research/physical-c270/AvCamAdaptiveFrameConvertTest.cpp \
             -o /tmp/avcam-adaptive-format-convert
           /tmp/avcam-adaptive-format-convert
+      - name: Verify OBS native NV12 fast path (Linux, camera-free)
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            research/physical-c270/ObsNativeNv12FastPathTest.cpp \
+            -o /tmp/avcam-obs-native-nv12-test
+          /tmp/avcam-obs-native-nv12-test
       - name: Verify unscoped MFT replacement is rejected by the compiler
         run: |
           echo '#include "AvCamMftBuildSafety.h"' > /tmp/avcam-safe-mft.cpp
@@ -846,7 +853,7 @@ jobs:
           Write-Host 'AVCAM_DUAL_CAMERA_LAB_FAIL_CLOSED_PASS'
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.ref_name == 'feat/avcam-format-compat-v2' && 'AvCam-Format-Compat-v2-Lab-x64' || 'AvCam-Dual-Camera-Lab-x64' }}
+          name: ${{ github.ref_name == 'feat/avcam-bridge-stability-20261130' && 'AvCam-Bridge-Stability-Lab-x64' || github.ref_name == 'feat/avcam-format-compat-v2' && 'AvCam-Format-Compat-v2-Lab-x64' || 'AvCam-Dual-Camera-Lab-x64' }}
           path: artifacts/AvCam-Dual-Camera-Lab-x64/
           if-no-files-found: error
 
